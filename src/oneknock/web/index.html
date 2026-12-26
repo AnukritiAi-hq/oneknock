@@ -1,0 +1,165 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>OneKnock</title>
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <header class="top">
+    <a class="brand" href="/">
+      <img src="/logo.svg" alt="" width="40" height="40">
+      <span class="word">OneKnock</span>
+      <span class="tag">One person, one knock.</span>
+    </a>
+    <span id="conn" class="conn" role="status">Connecting…</span>
+    <div id="account" class="account" hidden>
+      <label class="sr" for="project">Project</label>
+      <select id="project"></select>
+      <button id="btn-team" class="ghost" type="button">People and agents</button>
+      <span id="me" class="me"></span>
+      <button id="btn-out" class="quiet" type="button">Sign out</button>
+    </div>
+    <form id="who" class="who" autocomplete="off" hidden>
+      <label id="who-label" for="who-input">You are</label>
+      <input id="who-input" name="who" spellcheck="false" maxlength="200">
+      <button class="quiet" type="submit">Set</button>
+    </form>
+  </header>
+
+  <section id="signin" class="card door" aria-labelledby="h-signin" hidden>
+    <h2 id="h-signin">Sign in</h2>
+    <form id="f-email">
+      <p class="sub">We'll email you a code. There's no password.</p>
+      <label>Email <input name="email" type="email" autocomplete="email" required maxlength="200" placeholder="name@example.org"></label>
+      <button class="primary" type="submit">Email me a code</button>
+      <p class="fine" id="agree" hidden>By signing in you agree to the <a href="/terms">terms</a> and the <a href="/privacy">privacy page</a>.</p>
+    </form>
+    <form id="f-code" hidden>
+      <p class="sub"><span id="sent-a">If </span><b id="sent-to"></b><span id="sent-b"> has been added to OneKnock, a code is on its way.</span> It works for 10 minutes. Check spam too.</p>
+      <label>Code <input name="code" type="text" inputmode="numeric" autocomplete="one-time-code" required maxlength="12" placeholder="1234 5678"></label>
+      <button class="primary" type="submit">Sign in</button>
+      <button id="btn-back" class="quiet" type="button">Use another email or get a new code</button>
+    </form>
+    <p id="signin-msg" class="msg" role="alert" hidden></p>
+  </section>
+
+  <section id="first" class="card door" aria-labelledby="h-first" hidden>
+    <h2 id="h-first">Create your first project</h2>
+    <p class="sub">A project is one shared list. Add the people you do outreach with, and nobody contacts the same person twice.</p>
+    <button id="btn-first" class="primary" type="button">Create a project</button>
+  </section>
+
+  <main id="main" hidden>
+    <section class="tiles" aria-label="Totals">
+      <div class="tile"><b id="n-claimed">–</b><span>claimed, not yet contacted</span></div>
+      <div class="tile"><b id="n-sent">–</b><span>contacted</span></div>
+      <div class="tile"><b id="n-dnc">–</b><span>do not contact</span></div>
+      <div class="tile wide"><div id="owners" class="owners">–</div><span>by operator</span></div>
+    </section>
+    <p id="double" class="warn" hidden></p>
+
+    <div class="cols">
+      <section class="card" aria-labelledby="h-knock">
+        <h2 id="h-knock">Before you reach out</h2>
+        <p class="sub">Enter everything you know about the person. Claim them, and contact them only if the claim is granted.</p>
+        <div id="result" class="result" role="status" tabindex="-1" hidden></div>
+        <form id="knock" autocomplete="off">
+          <label>Email <input name="email" type="text" inputmode="email" placeholder="name@example.org" spellcheck="false"></label>
+          <label>LinkedIn <input name="linkedin" type="text" placeholder="linkedin.com/in/…" spellcheck="false"></label>
+          <label>X <input name="x" type="text" placeholder="@handle" spellcheck="false"></label>
+          <div class="pair">
+            <label>Full name <input name="name" type="text" placeholder="Only flags look-alikes"></label>
+            <label>Organisation <input name="org" type="text"></label>
+            <label><span class="cap">Label <span class="opt">(optional)</span></span> <input name="label" type="text" maxlength="120" placeholder="Shown in the list"></label>
+          </div>
+          <fieldset class="seg">
+            <legend>Channel you'll use</legend>
+            <label><input type="radio" name="channel" value="email" checked><span>Email</span></label>
+            <label><input type="radio" name="channel" value="linkedin"><span>LinkedIn</span></label>
+            <label><input type="radio" name="channel" value="x"><span>X</span></label>
+            <label><input type="radio" name="channel" value="other"><span>Other</span></label>
+          </fieldset>
+          <div class="actions">
+            <button type="submit" class="primary" value="claim">Claim</button>
+            <button type="button" id="btn-check" class="ghost">Just check</button>
+            <button type="reset" class="quiet">Clear</button>
+          </div>
+        </form>
+      </section>
+
+      <section class="card grow" aria-labelledby="h-people">
+        <div class="listhead">
+          <h2 id="h-people">Who's been knocked on</h2>
+          <input id="q" type="search" placeholder="Search a label, or an exact address, profile or @handle" aria-label="Search">
+        </div>
+        <div id="tabs" class="tabs" role="tablist">
+          <button role="tab" data-f="all" aria-selected="true">Everyone</button>
+          <button role="tab" data-f="mine" aria-selected="false">Mine</button>
+          <button role="tab" data-f="claimed" aria-selected="false">Claimed</button>
+          <button role="tab" data-f="sent" aria-selected="false">Contacted</button>
+          <button role="tab" data-f="do_not_contact" aria-selected="false">Do not contact</button>
+        </div>
+        <div class="tablewrap">
+          <table>
+            <thead><tr><th>Person</th><th>Status</th><th>Held by</th><th>When</th><th><span class="sr">Actions</span></th></tr></thead>
+            <tbody id="rows"></tbody>
+          </table>
+          <p id="empty" class="empty" hidden>Nobody here yet.</p>
+        </div>
+        <p class="foot">The registry keeps fingerprints of addresses and handles, not the addresses themselves. What you see here are labels and masked hints.</p>
+      </section>
+    </div>
+  </main>
+
+  <dialog id="d-project" aria-labelledby="h-project">
+    <form id="f-project">
+      <h2 id="h-project">New project</h2>
+      <p class="sub">It starts with an empty list that only you can see.</p>
+      <label>Name <input name="name" type="text" required maxlength="60" placeholder="Launch outreach"></label>
+      <p class="msg" role="alert" hidden></p>
+      <div class="actions"><button class="primary" type="submit">Create</button><button class="quiet" type="button" data-close>Cancel</button></div>
+    </form>
+  </dialog>
+
+  <dialog id="d-team" aria-labelledby="h-team">
+    <div class="dhead"><h2 id="h-team">People and agents</h2><button class="quiet" type="button" data-close>Close</button></div>
+    <p id="plan" class="sub" hidden></p>
+    <p id="team-msg" class="msg" role="alert" hidden></p>
+    <h3>People</h3>
+    <ul id="members" class="plain"></ul>
+    <form id="f-member" class="inline">
+      <label class="sr" for="member-email">Email of the person to add</label>
+      <input id="member-email" name="email" type="email" required maxlength="200" placeholder="teammate@example.org">
+      <button class="primary" type="submit">Add</button>
+    </form>
+    <h3>Your agents</h3>
+    <p class="sub">Claude and other agents use a token. What they claim in this project shows under your name.</p>
+    <ul id="tokens" class="plain"></ul>
+    <form id="f-token" class="inline">
+      <label class="sr" for="token-label">Name for the new token</label>
+      <input id="token-label" name="label" type="text" maxlength="60" placeholder="Claude on my laptop">
+      <button class="primary" type="submit">Create token</button>
+    </form>
+    <div id="made" class="result note" hidden>
+      <h3>Copy this now. It won't be shown again.</h3>
+      <p>To connect Claude Code, run this in your own terminal:</p>
+      <pre id="made-cmd" tabindex="0"></pre>
+      <div class="row"><button id="copy-cmd" class="ghost" type="button">Copy command</button><button id="copy-token" class="ghost" type="button">Copy token only</button></div>
+      <p>Anyone with this token can act as you in this project.</p>
+    </div>
+    <details id="danger">
+      <summary>Delete this project</summary>
+      <p class="sub">This deletes the list, the agents' tokens and everyone's access. It can't be undone.</p>
+      <form id="f-delete" class="inline">
+        <label class="sr" for="delete-name">Type the project's name to confirm</label>
+        <input id="delete-name" name="name" type="text" required maxlength="60" autocomplete="off" placeholder="Type the project's name">
+        <button class="ghost" type="submit">Delete for good</button>
+      </form>
+    </details>
+  </dialog>
+  <script src="/app.js"></script>
+</body>
+</html>

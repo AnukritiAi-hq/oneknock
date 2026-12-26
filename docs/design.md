@@ -1,0 +1,135 @@
+# Design
+
+## The problem
+
+Outreach is run by more than one operator, each with a Claude session, each on their own laptop, across email,
+LinkedIn and X. Lists kept per laptop and per channel cannot stop two people contacting the same person.
+
+## One source of truth
+
+```
+ laptop A                                   laptop B
+ ┌──────────────┐                           ┌──────────────┐
+ │ Claude ─ MCP │──┐                     ┌──│ Claude ─ MCP │
+ │ CLI          │──┤   HTTPS + token     ├──│ CLI          │
+ │ browser      │──┘         │           └──│ browser      │
+ └──────────────┘            ▼              └──────────────┘
+                    ┌──────────────────┐
+                    │ OneKnock server  │  one process
+                    │  SQLite file     │  one database
+                    └──────────────────┘
+```
+
+Every client is thin. Nothing but the server opens the database, so there is exactly one place where a claim is
+decided. A laptop that cannot reach the server gets an error that says to contact nobody; there is no offline mode,
+on purpose, because an offline claim is a guess.
+
+## The rule
+
+One person, one knock. A person is *held* by an operator from the moment a claim is granted. A hold is either
+
+- `claimed`: reserved, not yet contacted. Expires after 72 hours (configurable per claim) so a forgotten
+  reservation doesn't block the person forever. The holder can still record a send after expiry if nobody else
+  has taken the person.
+- `sent`: contacted. Never expires. The holder's own next claim answers `already_contacted`, a refusal, because
+  several sessions can share one operator. A follow-up needs no new claim: it is recorded with `sent`.
+
+While a person is held, every other operator's claim is refused on every channel. `sent` is only accepted from the
+holder, so there is no way to record a message without having claimed first. `do not contact` blocks everyone
+permanently and erases the person's label and hints.
+
+## Why claims are atomic
+
+- Every write runs in `BEGIN IMMEDIATE`, which takes SQLite's single write lock before reading. Two claims for the
+  same person run one after the other; the second sees the first.
+- `holds.person_id` is a primary key and strong fingerprints are unique, so even a logic bug could not store two
+  holders for one person.
+- Tested with 40 threads, 8 separate processes, 24 HTTP clients and 12 CLI processes racing for one person:
+  one grant each time (`tests/test_concurrency.py`, `tests/test_server.py`).
+
+What the lock cannot do: stop an operator who never asks, and know that two unrelated identifiers are one person.
+
+## Identity
+
+The registry stores `SHA-256(kind:normalised value)` (HMAC-SHA-256 if `ONEKNOCK_PEPPER` is set on the server) and
+a masked hint such as `a•••@example.org`. Not the identifier.
+
+Strong identifiers (email, LinkedIn profile, X handle) match exactly after only the rewriting the provider itself
+guarantees; see `identity.py`. Weak keys (name + organisation, and an email with its `+tag` removed on a
+non-Google domain) never match. They produce `possible_match`, which reserves nothing and waits for a person:
+
+- `same_as=<record>`: it is that person. The identifiers are attached to that record.
+- `override_weak`: it is somebody else. A new record is made and the pair is remembered as distinct, so the
+  question isn't asked again.
+
+The one case where a name is enough: a request with nothing but name + organisation meeting a record with nothing
+but the same name + organisation, held by the asker or by nobody. There is no second identifier on either side to
+disagree, so it is the same record.
+
+Two strong identifiers given together in one claim are an operator's statement that they belong to one person. If
+they were on two records, the records merge, the earlier hold stands, and a `double_hold` event is logged if both
+had live holders. An import never merges; it reports `review` instead.
+
+## Email sign-in and projects
+
+A server started with `--accounts DIR` adds people and projects around the registry (`accounts.py`):
+
+- **Sign-in** is an eight-digit code sent by email: ten minutes, one use, five tries, five codes an hour per address.
+  The session is an HttpOnly, SameSite=Strict cookie for 30 days. Codes, sessions and tokens are stored as hashes.
+- **Who may sign in**: by default only an address somebody added. The answer to "send me a code" is the same either way,
+  so it doesn't reveal who has an account.
+- **A project is a registry in its own SQLite file.** The rules and the locking are unchanged, and no query can reach
+  across projects. A claim's owner is the person's email address.
+- **Roles**: the owner adds and removes people; members do outreach and can leave. A project you aren't in answers the
+  same as one that doesn't exist. Removing somebody ends their tokens for that project at once; what they claimed stays.
+- **Agent tokens** belong to one person in one project and can't add people, open projects or make tokens.
+
+Deleting a project removes its database file; the owner types its name to confirm. `oneknock user remove EMAIL` erases a
+person and the projects they own.
+
+**The hosted service** (`ONEKNOCK_HOSTED=1`) adds the public site at `/`, moves the dashboard to `/app`, and turns on
+plans: free is one project of three people, Team is twenty of twenty-five. A server you run yourself has no plans.
+
+**Limits that keep one visitor from spoiling it for the rest**: sign-in codes are capped per address, per network and, for
+new addresses, for the whole server; an identifier longer than 500 characters is ignored; a name shared by more than 50
+records is refused rather than compared; a hosted project stops growing at 100 MB. "Do not contact" is always recorded.
+
+Not built: taking payments automatically (`oneknock user plan EMAIL team` is run by hand after a payment), renaming a
+project, handing a project to another owner, a list of signed-in devices.
+
+## Without email sign-in: operators and tokens
+
+- **Open mode** (no operators registered): loopback only; the operator name comes from a header. For trying it out.
+- **Token mode**: `oneknock operator add NAME` prints a token once and stores its SHA-256. Every API call needs
+  `Authorization: Bearer`. The token decides who you are; a name header is ignored.
+
+A server other machines will reach is started with `--shared` (implied when listening beyond loopback). A shared
+server never uses open mode: it won't start without operators and answers 503 if they are all removed. In token
+mode an import row can only be owned by the operator whose token sent it. Open mode refuses requests that carry
+proxy headers.
+
+The server refuses to bind beyond loopback without operators and `--behind-tls`. The client refuses to send a token
+over plain `http://` to another machine. In loopback mode the server rejects foreign `Host` and `Origin` headers.
+
+## Data kept
+
+| Table | Holds |
+|---|---|
+| `persons` | id, optional label, do-not-contact flag |
+| `aliases` | fingerprint, kind, masked hint |
+| `holds` | owner, channel, state, times |
+| `touches` | each recorded send |
+| `events` | audit trail of claims, sends, merges, imports |
+| `operators` | name, token hash |
+
+Labels and hints are the only human-readable personal data. `oneknock scrub --days N` erases them for old records
+while keeping fingerprints, so the block keeps working. Fingerprints of personal identifiers are still personal
+data in most privacy laws; how long to keep them is a decision for the team, not something this code settles.
+
+## Not built
+
+- OAuth for the `/mcp` endpoint. It takes an operator token in a header, which Claude Code and most agent clients
+  can send; clients that only sign in with OAuth can't use it.
+- Multiple server replicas, or a Postgres backend.
+- Undo for a merge, an admin role, per-operator permissions on import.
+- Automatic retention schedule.

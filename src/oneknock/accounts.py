@@ -1,0 +1,315 @@
+"""Who may use a shared server: people who sign in by email, the projects they work in, and their agents' tokens.
+
+- Signing in: an eight-digit code sent to the address, good for ten minutes, once, and five tries. No passwords.
+- A project is one registry in a database file of its own, so a mistake in a query can't show one team another's.
+- A project's owner adds people by email. Being added is the invitation: that address can then sign in.
+- An agent token belongs to one person in one project. It does outreach and nothing else.
+
+By default only addresses somebody added may sign in. signup="open" lets any address in.
+Codes, sessions and tokens are stored only as hashes.
+"""
+from __future__ import annotations
+
+import hashlib
+import hmac
+import ipaddress
+import re
+import secrets
+import threading
+from pathlib import Path
+
+from .registry import Invalid, Registry, Store, clean_owner
+
+CODE_MINUTES, CODE_TRIES, SESSION_DAYS = 10, 5, 30
+CODES_PER_EMAIL, CODES_PER_IP, INVITES_PER_PERSON = 5, 30, 20        # per hour, per hour, per day
+CODES_IN_ALL = 300      # an hour, to addresses that are new here, so sign-ups can't be used to send mail in bulk
+MAX_PROJECT_BYTES = 100 * 1024 * 1024       # about 100,000 people; hosted service only, so nobody can fill the disk
+MAX_PROJECTS, MAX_TOKENS = 20, 20                                    # per person; per person and project
+PLANS = {"free": (1, 3), "team": (MAX_PROJECTS, 25)}                 # projects owned, people in each; hosted service only
+_EMAIL = re.compile(r"[a-z0-9][a-z0-9._%+'-]*@[a-z0-9-]+(\.[a-z0-9-]+)+")
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS users(email TEXT PRIMARY KEY, created_at REAL NOT NULL,
+  plan TEXT NOT NULL DEFAULT 'free');
+CREATE TABLE IF NOT EXISTS codes(email TEXT PRIMARY KEY, hash TEXT NOT NULL, expires_at REAL NOT NULL,
+  tries INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS sessions(hash TEXT PRIMARY KEY, email TEXT NOT NULL, expires_at REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS projects(id TEXT PRIMARY KEY, name TEXT NOT NULL, created_at REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS members(project_id TEXT NOT NULL REFERENCES projects(id), email TEXT NOT NULL,
+  role TEXT NOT NULL CHECK (role IN ('owner', 'member')), added_at REAL NOT NULL, PRIMARY KEY (project_id, email));
+CREATE TABLE IF NOT EXISTS tokens(id INTEGER PRIMARY KEY, hash TEXT NOT NULL UNIQUE, project_id TEXT NOT NULL,
+  email TEXT NOT NULL, label TEXT, created_at REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS attempts(kind TEXT NOT NULL, who TEXT NOT NULL, at REAL NOT NULL);
+CREATE INDEX IF NOT EXISTS attempts_who ON attempts(kind, who, at);
+"""
+
+
+class Refused(Exception):
+    """Not allowed, with the HTTP status that says so."""
+
+    def __init__(self, code: int, message: str):
+        super().__init__(message)
+        self.code, self.message = code, message
+
+
+def clean_email(raw) -> str:
+    s = raw.strip().lower() if isinstance(raw, str) else ""
+    if len(s) > 200 or not _EMAIL.fullmatch(s):
+        raise Invalid("that doesn't look like an email address")
+    return clean_owner(s)
+
+
+def _text(raw, limit: int) -> str:
+    """One line of plain text: it ends up in email subjects and on other people's screens."""
+    return " ".join("".join(ch if ch.isprintable() else " " for ch in raw).split())[:limit] if isinstance(raw, str) else ""
+
+
+def _visitor(ip: str) -> str:
+    """One IPv6 customer has a whole /64 to pick addresses from, so that is what gets counted."""
+    try:
+        a = ipaddress.ip_address(ip)
+    except ValueError:
+        return ip[:64]
+    return str(ipaddress.ip_network((a, 64), strict=False)) if a.version == 6 and not a.ipv4_mapped else ip
+
+
+def _hash(secret: str) -> str:
+    return hashlib.sha256(secret.encode()).hexdigest()
+
+
+class Accounts(Store):
+    SCHEMA = SCHEMA
+
+    def __init__(self, folder, pepper: str | None = None, signup: str = "invite", clock=None,
+                 plans: bool = False):
+        if signup not in ("invite", "open"):
+            raise Invalid("signup must be invite or open")
+        self.folder, self.pepper, self.signup, self.plans = Path(folder), pepper or None, signup, plans
+        (self.folder / "projects").mkdir(parents=True, exist_ok=True)
+        super().__init__(self.folder / "accounts.db", **({"clock": clock} if clock else {}))
+        self._open: dict[str, Registry] = {}
+        self._lock = threading.Lock()
+
+    def _limit(self, c, kind: str, who: str, most: int, seconds: float):
+        now = self.clock()
+        c.execute("DELETE FROM attempts WHERE at < ?", (now - 86400,))
+        n = c.execute("SELECT COUNT(*) n FROM attempts WHERE kind = ? AND who = ? AND at > ?",
+                      (kind, who, now - seconds)).fetchone()["n"]
+        if n >= most:
+            raise Refused(429, "too many requests; wait a while and try again")
+        c.execute("INSERT INTO attempts VALUES (?,?,?)", (kind, who, now))
+
+    # ---- people and signing in
+
+    def add_user(self, email: str) -> str:
+        email = clean_email(email)
+        with self._tx() as c:
+            self._add(c, email)
+        return email
+
+    def _add(self, c, email: str):
+        c.execute("INSERT OR IGNORE INTO users(email, created_at) VALUES (?,?)", (email, self.clock()))
+
+    def remove_user(self, email: str):
+        """Everything about one person: the projects they own, their places in others, sessions and tokens."""
+        email = clean_email(email)
+        for p in self.projects(email):
+            if p["role"] == "owner":
+                self.delete_project(p, p["name"])
+        with self._tx(write=False) as c:
+            others = [r["id"] for r in c.execute("SELECT id FROM projects")]
+        for pid in others:                  # every project, since they may have left some earlier
+            self.registry({"id": pid}).forget(email)
+        with self._tx() as c:
+            for table in ("members", "tokens", "sessions", "codes", "users"):
+                c.execute(f"DELETE FROM {table} WHERE email = ?", (email,))
+            c.execute("DELETE FROM attempts WHERE who = ?", (email,))
+
+    def plan(self, email: str) -> str:
+        with self._tx(write=False) as c:
+            return c.execute("SELECT plan FROM users WHERE email = ?", (email,)).fetchone()["plan"]
+
+    def set_plan(self, email: str, plan: str):
+        email = clean_email(email)
+        if plan not in PLANS:
+            raise Invalid("the plans are " + " and ".join(PLANS))
+        with self._tx() as c:
+            if not c.execute("UPDATE users SET plan = ? WHERE email = ?", (plan, email)).rowcount:
+                raise Invalid("nobody with that address has signed in")
+
+    def users(self) -> list[str]:
+        with self._tx(write=False) as c:
+            return [r["email"] for r in c.execute("SELECT email FROM users ORDER BY email")]
+
+    def _code_hash(self, email: str, code: str) -> str:
+        return hmac.new((self.pepper or "").encode(), f"code:{email}:{code}".encode(), hashlib.sha256).hexdigest()
+
+    def new_code(self, email: str, ip: str) -> str | None:
+        """A code to send to `email`, or None if that address may not sign in (which the caller must not reveal)."""
+        email = clean_email(email)
+        with self._tx() as c:
+            self._limit(c, "code-ip", _visitor(ip), CODES_PER_IP, 3600)
+            self._limit(c, "code", email, CODES_PER_EMAIL, 3600)
+            if not c.execute("SELECT 1 FROM users WHERE email = ?", (email,)).fetchone():
+                if self.signup != "open":
+                    return None
+                self._limit(c, "code-all", "", CODES_IN_ALL, 3600)      # members can sign in during a flood of sign-ups
+            code = f"{secrets.randbelow(10 ** 8):08d}"
+            c.execute("INSERT OR REPLACE INTO codes VALUES (?,?,?,0)",
+                      (email, self._code_hash(email, code), self.clock() + CODE_MINUTES * 60))
+        return code[:4] + " " + code[4:]
+
+    def sign_in(self, email: str, code) -> str | None:
+        """A new session secret if the code is right, else None. Every wrong try is counted."""
+        email = clean_email(email)
+        code = re.sub(r"\s", "", code) if isinstance(code, str) else ""
+        with self._tx() as c:
+            now = self.clock()
+            r = c.execute("SELECT * FROM codes WHERE email = ?", (email,)).fetchone()
+            if not r:
+                return None
+            if r["expires_at"] < now or not hmac.compare_digest(r["hash"], self._code_hash(email, code)):
+                if r["expires_at"] < now or r["tries"] + 1 >= CODE_TRIES:
+                    c.execute("DELETE FROM codes WHERE email = ?", (email,))
+                else:
+                    c.execute("UPDATE codes SET tries = tries + 1 WHERE email = ?", (email,))
+                return None
+            c.execute("DELETE FROM codes WHERE email = ?", (email,))
+            c.execute("DELETE FROM sessions WHERE expires_at < ?", (now,))
+            self._add(c, email)
+            secret = secrets.token_urlsafe(32)
+            c.execute("INSERT INTO sessions VALUES (?,?,?)", (_hash(secret), email, now + SESSION_DAYS * 86400))
+            return secret
+
+    def session(self, secret: str) -> str | None:
+        with self._tx(write=False) as c:
+            r = c.execute("SELECT email FROM sessions WHERE hash = ? AND expires_at > ?",
+                          (_hash(secret), self.clock())).fetchone()
+            return r["email"] if r else None
+
+    def sign_out(self, secret: str):
+        with self._tx() as c:
+            c.execute("DELETE FROM sessions WHERE hash = ?", (_hash(secret),))
+
+    # ---- projects and who is in them
+
+    def projects(self, email: str) -> list[dict]:
+        with self._tx(write=False) as c:
+            return [dict(r) for r in c.execute(
+                "SELECT p.id, p.name, m.role FROM members m JOIN projects p ON p.id = m.project_id "
+                "WHERE m.email = ? ORDER BY p.created_at, p.id", (email,))]
+
+    def project(self, email: str, project_id: str) -> dict:
+        """The project as `email` sees it. One you aren't in looks exactly like one that doesn't exist."""
+        for p in self.projects(email):
+            if p["id"] == project_id:
+                return p
+        raise Refused(404, "no such project, or you aren't in it")
+
+    def registry(self, project: dict) -> Registry:
+        """Pass a project that `project()` or `token()` returned: its id is never taken from the request."""
+        with self._lock:
+            if project["id"] not in self._open:
+                self._open[project["id"]] = Registry(self.folder / "projects" / f"{project['id']}.db",
+                                                     pepper=self.pepper, clock=self.clock,
+                                                     max_bytes=MAX_PROJECT_BYTES if self.plans else None)
+            return self._open[project["id"]]
+
+    def new_project(self, email: str, name) -> dict:
+        name = _text(name, 60)
+        if not name:
+            raise Invalid("give the project a name")
+        plan = self.plan(email) if self.plans else None
+        most = PLANS[plan][0] if plan else MAX_PROJECTS
+        with self._tx() as c:
+            if c.execute("SELECT COUNT(*) n FROM members WHERE email = ? AND role = 'owner'",
+                         (email,)).fetchone()["n"] >= most:
+                if plan == "free":
+                    raise Refused(402, "the free plan has one project; the Team plan has more")
+                raise Refused(403, f"you already own {most} projects")
+            pid, now = secrets.token_hex(8), self.clock()
+            c.execute("INSERT INTO projects VALUES (?,?,?)", (pid, name, now))
+            c.execute("INSERT INTO members VALUES (?,?,'owner',?)", (pid, email, now))
+        return {"id": pid, "name": name, "role": "owner"}
+
+    def delete_project(self, project: dict, name):
+        """The project and its whole list, for good. The owner types the name, so it can't happen by a slip."""
+        if project["role"] != "owner":
+            raise Refused(403, "only the project's owner can delete it")
+        if name != project["name"]:
+            raise Invalid("that isn't the project's name, so nothing was deleted")
+        with self._tx() as c:
+            for table, column in (("tokens", "project_id"), ("members", "project_id"), ("projects", "id")):
+                c.execute(f"DELETE FROM {table} WHERE {column} = ?", (project["id"],))
+        with self._lock:
+            self._open.pop(project["id"], None)
+        for end in ("", "-wal", "-shm"):
+            (self.folder / "projects" / f"{project['id']}.db{end}").unlink(missing_ok=True)
+
+    def members(self, project: dict) -> list[dict]:
+        with self._tx(write=False) as c:
+            return [dict(r) for r in c.execute("SELECT email, role FROM members WHERE project_id = ? "
+                                               "ORDER BY role DESC, added_at", (project["id"],))]
+
+    def add_member(self, actor: str, project: dict, email) -> tuple[str, bool]:
+        email = clean_email(email)
+        if project["role"] != "owner":
+            raise Refused(403, "only the project's owner can add people")
+        plan = self.plan(actor) if self.plans else None
+        with self._tx() as c:
+            if c.execute("SELECT 1 FROM members WHERE project_id = ? AND email = ?", (project["id"], email)).fetchone():
+                return email, False
+            n = c.execute("SELECT COUNT(*) n FROM members WHERE project_id = ?", (project["id"],)).fetchone()["n"]
+            if plan and n >= PLANS[plan][1]:
+                raise Refused(402, "the free plan has three people in a project; the Team plan has more" if plan == "free"
+                              else f"a project can have {PLANS[plan][1]} people; write to us if you need more")
+            self._limit(c, "invite", actor, INVITES_PER_PERSON, 86400)
+            now = self.clock()
+            self._add(c, email)
+            c.execute("INSERT INTO members VALUES (?,?,'member',?)", (project["id"], email, now))
+        return email, True
+
+    def remove_member(self, actor: str, project: dict, email):
+        """The owner removes somebody, or a member leaves. Their tokens for the project stop working at once."""
+        email = clean_email(email)
+        if project["role"] != "owner" and email != actor:
+            raise Refused(403, "only the project's owner can remove people")
+        if project["role"] == "owner" and email == actor:
+            raise Invalid("a project needs its owner, so you can't leave this one")
+        with self._tx() as c:
+            c.execute("DELETE FROM tokens WHERE project_id = ? AND email = ?", (project["id"], email))
+            if not c.execute("DELETE FROM members WHERE project_id = ? AND email = ?", (project["id"], email)).rowcount:
+                raise Refused(404, "that person isn't in this project")
+
+    # ---- agent tokens
+
+    def new_token(self, email: str, project: dict, label) -> dict:
+        token = "ok_" + secrets.token_urlsafe(32)
+        label = _text(label, 60) or "Agent"
+        with self._tx() as c:
+            if c.execute("SELECT COUNT(*) n FROM tokens WHERE email = ? AND project_id = ?",
+                         (email, project["id"])).fetchone()["n"] >= MAX_TOKENS:
+                raise Refused(403, f"you already have {MAX_TOKENS} tokens in this project; revoke one first")
+            tid = c.execute("INSERT INTO tokens(hash, project_id, email, label, created_at) VALUES (?,?,?,?,?)",
+                            (_hash(token), project["id"], email, label, self.clock())).lastrowid
+        return {"id": tid, "label": label, "token": token}
+
+    def tokens(self, email: str, project: dict) -> list[dict]:
+        with self._tx(write=False) as c:
+            return [dict(r) for r in c.execute("SELECT id, label, created_at FROM tokens WHERE email = ? AND "
+                                               "project_id = ? ORDER BY id", (email, project["id"]))]
+
+    def revoke_token(self, email: str, project: dict, token_id):
+        with self._tx() as c:
+            if not isinstance(token_id, int) or not c.execute(
+                    "DELETE FROM tokens WHERE id = ? AND email = ? AND project_id = ?",
+                    (token_id, email, project["id"])).rowcount:
+                raise Refused(404, "no such token")
+
+    def token(self, token: str) -> tuple[str, dict] | None:
+        """(who, which project) for an agent token, if that person is still in the project."""
+        with self._tx(write=False) as c:
+            r = c.execute("SELECT t.email, p.id, p.name, m.role FROM tokens t JOIN projects p ON p.id = t.project_id "
+                          "JOIN members m ON m.project_id = t.project_id AND m.email = t.email WHERE t.hash = ?",
+                          (_hash(token),)).fetchone()
+            return (r["email"], {"id": r["id"], "name": r["name"], "role": r["role"]}) if r else None
