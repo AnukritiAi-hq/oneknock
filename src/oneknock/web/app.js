@@ -2,8 +2,10 @@
 (() => {
   "use strict";
   const $ = (id) => document.getElementById(id);
-  const state = { auth: "open", me: null, project: null, projects: [], filter: "all", q: "", busy: false };
+  const state = { auth: "open", me: null, project: null, projects: [], filter: "all", q: "", page: 0, busy: false };
+  const PAGE = 25;
   const CHANNEL = { email: "Email", linkedin: "LinkedIn", x: "X", other: "Other" };
+  const REPLY = { none: "No reply", replied: "Replied", signed_up: "Signed up" };
   const STATE = { claimed: "Claimed", sent: "Contacted", do_not_contact: "Do not contact", free: "Free", expired: "Claim expired" };
 
   function el(tag, props = {}, ...kids) {
@@ -115,7 +117,7 @@
   $("btn-back").addEventListener("click", () => { backToEmail(); $("f-email").elements.email.focus(); });
   $("btn-out").addEventListener("click", async () => { try { await api("/auth/logout", {}); } finally { clearForm(); enter(); } });
 
-  function clearForm() { $("knock").reset(); $("q").value = state.q = ""; state.sig = null; $("rows").replaceChildren(); }
+  function clearForm() { $("knock").reset(); $("q").value = state.q = ""; state.page = 0; state.sig = null; $("rows").replaceChildren(); }
   for (const b of document.querySelectorAll("[data-close]")) b.addEventListener("click", () => b.closest("dialog").close());
   const newProject = () => { $("f-project").reset(); say($("f-project").querySelector(".msg"), ""); $("d-project").showModal(); };
   $("btn-first").addEventListener("click", newProject);
@@ -191,10 +193,10 @@
     if (p.state === "claimed") return "until " + (long ? fmt(p.expires_at) : day(p.expires_at));
     return "";
   }
-  async function act(kind, p) {
+  async function act(kind, p, more = {}) {
     if (kind === "suppress" && !confirm("Mark this person do not contact? Nobody on the team will be able to claim them again, and their label is erased. This can't be undone here.")) return;
     try {
-      const out = await api("/api/" + kind, { person_id: p.person_id });
+      const out = await api("/api/" + kind, { person_id: p.person_id, ...more });
       if (out.outcome === "not_yours" || out.outcome === "already_sent") show("stop", "That didn't go through", "This record is no longer yours to change. The list has been refreshed.");
     } catch (e) { show("stop", "That didn't go through", e.message); }
     refresh();
@@ -206,29 +208,49 @@
       acts.append(el("button", { class: "primary", type: "button", text: "Mark sent", onclick: () => act("sent", p) }),
                   el("button", { class: "ghost", type: "button", text: "Release", onclick: () => act("release", p) }));
     }
+    if (state.me && p.state === "sent") {
+      const pick = el("select", { class: "reply", onchange: () => act("reply", p, { reply: pick.value }) },
+        ...Object.keys(REPLY).map((k) => el("option", { value: k, text: REPLY[k] })));
+      pick.setAttribute("aria-label", "What came of it: " + d.title);
+      pick.value = p.reply || "none";
+      acts.append(pick);
+    }
     if (state.me && p.state !== "do_not_contact") {
       acts.append(el("button", { class: "quiet", type: "button", text: "Said stop", onclick: () => act("suppress", p) }));
     }
     const held = p.state === "claimed" || p.state === "sent";
     return el("tr", { class: mine ? "me" : "" },
       el("td", { class: "person" + (d.erased ? " erased" : "") }, el("b", { text: d.title }), d.sub ? el("small", { text: d.sub }) : null),
-      el("td", {}, el("span", { class: "pill " + p.state, text: STATE[p.state] || p.state })),
+      el("td", {}, el("span", { class: "pill " + p.state + " " + (p.reply || "none"), text: p.state === "sent" ? REPLY[p.reply || "none"] : STATE[p.state] || p.state })),
       el("td", { class: "held" }, held ? el("b", { text: p.owner === state.me ? "You" : p.owner }) : null,
         held ? el("small", { text: "on " + (CHANNEL[p.channel] || p.channel) }) : null),
       el("td", { class: "when", text: when(p), title: when(p, true) }), acts);
   }
   async function refresh() {
-    if (!state.me) { state.sig = null; $("rows").replaceChildren(); $("empty").hidden = false; $("empty").textContent = "Say who you are (top right) to see the registry."; return; }
+    if (!state.me) { state.sig = null; $("rows").replaceChildren(); $("empty").hidden = false; $("pager").hidden = true; $("empty").textContent = "Say who you are (top right) to see the registry."; return; }
     try {
       const qs = new URLSearchParams();
-      if (state.filter === "mine") qs.set("owner", state.me); else if (state.filter !== "all") qs.set("state", state.filter);
+      if (state.filter === "mine") qs.set("owner", state.me); else if (REPLY[state.filter]) qs.set("reply", state.filter); else if (state.filter !== "all") qs.set("state", state.filter);
       if (state.q) qs.set("q", state.q);
+      qs.set("limit", PAGE); qs.set("offset", state.page * PAGE);
+      const asked = state.asked = {};
       const [people, st] = await Promise.all([api("/api/people?" + qs), api("/api/stats")]);
+      if (asked !== state.asked) return;                       // another tab or page was asked for meanwhile
+      const last = Math.max(0, Math.ceil(people.total / PAGE) - 1);
+      if (state.page > last) { state.page = last; return refresh(); }     // the list got shorter
+      const from = state.page * PAGE;
+      $("pager").hidden = people.total <= PAGE;
+      const range = `${from + 1}–${from + people.people.length} of ${people.total}`;
+      if ($("range").textContent !== range) $("range").textContent = range;
+      $("prev").disabled = state.page === 0; $("next").disabled = state.page === last;
       const sig = JSON.stringify([people.people, state.me]);
       if (sig !== state.sig) { state.sig = sig; $("rows").replaceChildren(...people.people.map(row)); }   // leave buttons alone when nothing changed
       $("empty").hidden = people.people.length > 0;
       $("empty").textContent = state.q ? "Nobody matches that search." : "Nobody here yet.";
       $("n-claimed").textContent = st.states.claimed; $("n-sent").textContent = st.states.sent; $("n-dnc").textContent = st.states.do_not_contact;
+      $("n-replied").textContent = st.replies.replied; $("n-signed").textContent = st.replies.signed_up;
+      const counts = { all: st.people, ...st.states, ...st.replies };
+      for (const t of $("tabs").children) if (t.dataset.f in counts) t.querySelector("i").textContent = counts[t.dataset.f];
       const names = Object.keys(st.owners).sort();
       $("owners").replaceChildren(...(names.length ? names.map((n) => el("span", {}, el("strong", { text: n }), el("i", { text: `  ${st.owners[n].claimed} claimed · ${st.owners[n].sent} contacted` }))) : [el("i", { text: "No claims yet" })]));
       const dbl = $("double");
@@ -242,11 +264,15 @@
   }
   $("tabs").addEventListener("click", (ev) => {
     const b = ev.target.closest("button[data-f]"); if (!b) return;
-    state.filter = b.dataset.f;
+    state.filter = b.dataset.f; state.page = 0;
     for (const t of $("tabs").children) t.setAttribute("aria-selected", String(t === b));
     refresh();
   });
-  let typing; $("q").addEventListener("input", (ev) => { clearTimeout(typing); typing = setTimeout(() => { state.q = ev.target.value.trim(); refresh(); }, 200); });
+  let typing; $("q").addEventListener("input", (ev) => { clearTimeout(typing); typing = setTimeout(() => { state.q = ev.target.value.trim(); state.page = 0; refresh(); }, 200); });
+  for (const [id, by] of [["prev", -1], ["next", 1]]) $(id).addEventListener("click", async () => {
+    state.page = Math.max(0, state.page + by); await refresh();
+    $("h-people").scrollIntoView({ block: "nearest" });
+  });
 
   // ---- check and claim
   function show(kind, title, text, extra) {

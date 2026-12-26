@@ -71,7 +71,7 @@ dialog .sub { margin-top: 0; }
 #made .row + p { margin-top: 10px; }
 
 main { max-width: 1320px; margin: 0 auto; padding: 22px 28px 48px; }
-.tiles { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)) minmax(0, 2fr); gap: 14px; }
+.tiles { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)) minmax(0, 2fr); gap: 14px; }
 .tile { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); padding: 12px 18px; min-width: 0; }
 .tile b { display: block; font-size: 34px; line-height: 1.1; font-weight: 800; letter-spacing: -0.03em; font-variant-numeric: tabular-nums; }
 .tile span { color: var(--ink-2); font-size: 13px; }
@@ -152,8 +152,16 @@ tr.me td:first-child { box-shadow: inset 3px 0 0 var(--knock); }
 .pill { display: inline-block; padding: 2px 10px; border-radius: 99px; font-size: 12.5px; font-weight: 700; white-space: nowrap; }
 .pill.claimed { background: var(--ask-bg); color: var(--ask); }
 .pill.sent { background: var(--go-bg); color: var(--go); }
+.pill.sent.none { background: var(--paper); color: var(--ink-2); }
+.pill.sent.replied { background: var(--ask-bg); color: var(--ask); }
+.pill.sent.signed_up { background: var(--go); color: #fff; }
+.acts select.reply { width: auto; padding: 4px 8px; font-size: 13px; }
 .pill.do_not_contact { background: var(--stop-bg); color: var(--stop); }
 .pill.free, .pill.expired { background: var(--paper); color: var(--ink-2); }
+.tabs i { font-style: normal; font-weight: 500; opacity: .7; font-variant-numeric: tabular-nums; }
+.pager { display: flex; align-items: center; justify-content: center; gap: 14px; margin-top: 14px; color: var(--ink-2); font-size: 14px; font-variant-numeric: tabular-nums; }
+#h-people { scroll-margin-top: 100px; }
+.pager[hidden] { display: none; }
 .empty { text-align: center; color: var(--ink-3); padding: 36px 0 24px; margin: 0; }
 .foot { color: var(--ink-3); font-size: 12.5px; margin: 14px 0 0; }
 

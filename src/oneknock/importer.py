@@ -12,6 +12,7 @@ Columns are matched by name, case and punctuation ignored. Any of these work:
   status     status                     rows are imported only if this says they were contacted
   sent_at    sent_at, sent, date, at    ISO date or date-time; a date inside the status ("emailed 2026-12-21") works
   label      label                      optional text shown on the dashboard
+  reply      reply, outcome             none, replied or signed_up; empty leaves it as it is
   same_as    same_as                    a record number, to settle a row the preview sent to review
   distinct   distinct                   yes, to say a look-alike is a different person
 
@@ -38,6 +39,7 @@ _COLUMNS = {
     "status": ("status",),
     "sent_at": ("sentat", "sent", "date", "at"),
     "label": ("label",),
+    "reply": ("reply", "outcome"),
     "same_as": ("sameas",),
     "distinct": ("distinct",),
 }
@@ -82,6 +84,7 @@ def read_csv(path: str, default_channel: str | None = None, default_owner: str |
                 "owner": get("owner") or default_owner or "",
                 "sent_at": when.group(0).replace(" ", "T") if when else None,
                 "label": get("label") or None,
+                "reply": get("reply") or None,
                 "same_as": get("same_as") or None,
                 "distinct": get("distinct") or None,
             })
