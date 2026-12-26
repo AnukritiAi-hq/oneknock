@@ -24,7 +24,7 @@ import sys
 
 from . import __version__
 from .client import Client, ClientError
-from .identity import CHANNELS
+from .identity import CHANNELS, REPLIES
 
 GO = {"granted", "already_yours", "recorded", "released", "suppressed", "free", "yours"}
 
@@ -204,8 +204,13 @@ def main(argv: list[str] | None = None) -> int:
         if name == "sent":
             p.add_argument("--channel", choices=CHANNELS)
             p.add_argument("--note")
+    rp = sub.add_parser("reply", help="record what came of a message")
+    rp.add_argument("reply", choices=REPLIES)
+    rp.add_argument("person_id", nargs="?", type=int)
+    _add_ids(rp)
     ls = sub.add_parser("list", help="who is claimed or contacted")
     ls.add_argument("--state", choices=["claimed", "sent", "do_not_contact", "free", "expired"])
+    ls.add_argument("--reply", choices=REPLIES, help="only people already contacted, by what came of it")
     ls.add_argument("--owner")
     ls.add_argument("--mine", action="store_true")
     ls.add_argument("--q")
@@ -235,16 +240,18 @@ def main(argv: list[str] | None = None) -> int:
             return _show(client.check(_ids(a)), a.json)
         if a.cmd == "claim":
             return _show(client.claim(_ids(a), a.channel, a.label, a.different_person, a.hours, a.same_as), a.json)
-        if a.cmd in ("sent", "release", "stop"):
+        if a.cmd in ("sent", "release", "stop", "reply"):
             ids = _ids(a) if any(_ids(a).values()) else None
             if a.person_id is None and not ids:
                 ap.error("give the record number or an identifier")
             if a.cmd == "sent":
                 return _show(client.sent(a.person_id, ids, a.channel, a.note), a.json)
+            if a.cmd == "reply":
+                return _show(client.reply(a.reply, a.person_id, ids), a.json)
             return _show((client.release if a.cmd == "release" else client.suppress)(a.person_id, ids), a.json)
         if a.cmd == "list":
             owner = client.me()["operator"] if a.mine else a.owner
-            people = client.people(state=a.state, owner=owner, q=a.q)
+            people = client.people(state=a.state, owner=owner, q=a.q, reply=a.reply)
             print(json.dumps(people, indent=2) if a.json else "\n".join(_line(v) for v in people) or "(nobody)")
             return 0
         if a.cmd == "stats":

@@ -46,7 +46,7 @@ HOME = {"/": ("home.html", "text/html; charset=utf-8"), "/home.css": ("home.css"
 MAX_BODY = 2 * 1024 * 1024
 PROXY_HEADERS = ("X-Forwarded-For", "X-Forwarded-Host", "X-Forwarded-Proto", "Forwarded", "Via", "X-Real-IP")
 ACCOUNT_ROUTES = {"/api/projects", "/api/projects/delete", "/api/members", "/api/members/remove", "/api/tokens", "/api/tokens/revoke"}
-REFUSALS = {"taken", "already_contacted", "possible_match", "do_not_contact", "not_yours", "already_sent"}
+REFUSALS = {"taken", "already_contacted", "possible_match", "do_not_contact", "not_yours", "already_sent", "not_contacted"}
 CSP = "default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; frame-ancestors 'none'"
 
 
@@ -79,6 +79,9 @@ class Direct:
 
     def release(self, person_id=None, ids=None):
         return self.reg.release(self.operator, person_id, ids)
+
+    def reply(self, reply, person_id=None, ids=None):
+        return self.reg.reply(self.operator, reply, person_id, ids)
 
     def suppress(self, person_id=None, ids=None):
         return self.reg.suppress(self.operator, person_id, ids)
@@ -271,7 +274,7 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(200, {"operator": me})
         if u.path == "/api/people":
             return self._json(200, {"people": reg.people(q.get("state") or None, q.get("owner") or None,
-                                                         q.get("q") or None, int(q.get("limit") or 200))})
+                                                         q.get("q") or None, int(q.get("limit") or 200), q.get("reply") or None)})
         if u.path == "/api/stats":
             return self._json(200, reg.stats())
         if u.path == "/api/events":
@@ -297,6 +300,8 @@ class Handler(BaseHTTPRequestHandler):
             out = reg.sent(me, b.get("person_id"), b.get("identifiers"), b.get("channel"), b.get("note"))
         elif path == "/api/release":
             out = reg.release(me, b.get("person_id"), b.get("identifiers"))
+        elif path == "/api/reply":
+            out = reg.reply(me, b.get("reply"), b.get("person_id"), b.get("identifiers"))
         elif path == "/api/suppress":
             out = reg.suppress(me, b.get("person_id"), b.get("identifiers"))
         elif path == "/api/import":

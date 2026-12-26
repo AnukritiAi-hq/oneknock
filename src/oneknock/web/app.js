@@ -4,6 +4,7 @@
   const $ = (id) => document.getElementById(id);
   const state = { auth: "open", me: null, project: null, projects: [], filter: "all", q: "", busy: false };
   const CHANNEL = { email: "Email", linkedin: "LinkedIn", x: "X", other: "Other" };
+  const REPLY = { none: "No reply", replied: "Replied", signed_up: "Signed up" };
   const STATE = { claimed: "Claimed", sent: "Contacted", do_not_contact: "Do not contact", free: "Free", expired: "Claim expired" };
 
   function el(tag, props = {}, ...kids) {
@@ -191,10 +192,10 @@
     if (p.state === "claimed") return "until " + (long ? fmt(p.expires_at) : day(p.expires_at));
     return "";
   }
-  async function act(kind, p) {
+  async function act(kind, p, more = {}) {
     if (kind === "suppress" && !confirm("Mark this person do not contact? Nobody on the team will be able to claim them again, and their label is erased. This can't be undone here.")) return;
     try {
-      const out = await api("/api/" + kind, { person_id: p.person_id });
+      const out = await api("/api/" + kind, { person_id: p.person_id, ...more });
       if (out.outcome === "not_yours" || out.outcome === "already_sent") show("stop", "That didn't go through", "This record is no longer yours to change. The list has been refreshed.");
     } catch (e) { show("stop", "That didn't go through", e.message); }
     refresh();
@@ -206,13 +207,20 @@
       acts.append(el("button", { class: "primary", type: "button", text: "Mark sent", onclick: () => act("sent", p) }),
                   el("button", { class: "ghost", type: "button", text: "Release", onclick: () => act("release", p) }));
     }
+    if (state.me && p.state === "sent") {
+      const pick = el("select", { class: "reply", onchange: () => act("reply", p, { reply: pick.value }) },
+        ...Object.keys(REPLY).map((k) => el("option", { value: k, text: REPLY[k] })));
+      pick.setAttribute("aria-label", "What came of it: " + d.title);
+      pick.value = p.reply || "none";
+      acts.append(pick);
+    }
     if (state.me && p.state !== "do_not_contact") {
       acts.append(el("button", { class: "quiet", type: "button", text: "Said stop", onclick: () => act("suppress", p) }));
     }
     const held = p.state === "claimed" || p.state === "sent";
     return el("tr", { class: mine ? "me" : "" },
       el("td", { class: "person" + (d.erased ? " erased" : "") }, el("b", { text: d.title }), d.sub ? el("small", { text: d.sub }) : null),
-      el("td", {}, el("span", { class: "pill " + p.state, text: STATE[p.state] || p.state })),
+      el("td", {}, el("span", { class: "pill " + p.state + (p.reply ? " " + p.reply : ""), text: p.reply ? REPLY[p.reply] : STATE[p.state] || p.state })),
       el("td", { class: "held" }, held ? el("b", { text: p.owner === state.me ? "You" : p.owner }) : null,
         held ? el("small", { text: "on " + (CHANNEL[p.channel] || p.channel) }) : null),
       el("td", { class: "when", text: when(p), title: when(p, true) }), acts);
@@ -221,7 +229,7 @@
     if (!state.me) { state.sig = null; $("rows").replaceChildren(); $("empty").hidden = false; $("empty").textContent = "Say who you are (top right) to see the registry."; return; }
     try {
       const qs = new URLSearchParams();
-      if (state.filter === "mine") qs.set("owner", state.me); else if (state.filter !== "all") qs.set("state", state.filter);
+      if (state.filter === "mine") qs.set("owner", state.me); else if (REPLY[state.filter]) qs.set("reply", state.filter); else if (state.filter !== "all") qs.set("state", state.filter);
       if (state.q) qs.set("q", state.q);
       const [people, st] = await Promise.all([api("/api/people?" + qs), api("/api/stats")]);
       const sig = JSON.stringify([people.people, state.me]);

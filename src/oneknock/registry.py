@@ -19,7 +19,7 @@ import sqlite3
 import time
 from datetime import datetime, timezone
 
-from .identity import CHANNELS, Alias, fingerprint, identify
+from .identity import CHANNELS, REPLIES, Alias, fingerprint, identify
 
 DEFAULT_TTL_HOURS = 72
 MAX_LOOKALIKES = 50     # each one is compared with the others, so a crowd of them would stall the server
@@ -31,6 +31,7 @@ CREATE TABLE IF NOT EXISTS persons(
   id INTEGER PRIMARY KEY,
   label TEXT,                                   -- optional, typed by an operator, erased on do-not-contact
   dnc INTEGER NOT NULL DEFAULT 0,
+  reply TEXT,                                   -- NULL (no reply yet), replied or signed_up
   merged_into INTEGER REFERENCES persons(id),
   created_at REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS aliases(
@@ -124,6 +125,9 @@ class Registry(Store):
     def __init__(self, path, pepper: str | None = None, clock=time.time, max_bytes: int | None = None):
         self.pepper, self.max_bytes = pepper or None, max_bytes
         super().__init__(path, clock)
+        with self._tx() as c:         # a list made before replies were kept
+            if "reply" not in {r["name"] for r in c.execute("PRAGMA table_info(persons)")}:
+                c.execute("ALTER TABLE persons ADD COLUMN reply TEXT")
 
     # ---- plumbing
 
@@ -166,7 +170,7 @@ class Registry(Store):
             state = "sent"
         else:
             state = "claimed" if h["expires_at"] > now else "expired"
-        return {"person_id": pid, "label": p["label"], "state": state,
+        return {"person_id": pid, "label": p["label"], "state": state, "reply": p["reply"],
                 "owner": h["owner"] if h else None, "channel": h["channel"] if h else None,
                 "claimed_at": _iso(h["claimed_at"]) if h else None,
                 "expires_at": _iso(h["expires_at"]) if h and h["state"] == "claimed" else None,
@@ -211,9 +215,10 @@ class Registry(Store):
                                                      keep["claimed_at"], keep["expires_at"], keep["sent_at"]))
             c.execute("UPDATE touches SET person_id = ? WHERE person_id = ?", (target, other))
             c.execute("DELETE FROM distinct_pairs WHERE a = ? OR b = ?", (other, other))
-            o = c.execute("SELECT label, dnc FROM persons WHERE id = ?", (other,)).fetchone()
-            c.execute("UPDATE persons SET dnc = MAX(dnc, ?), label = COALESCE(label, ?) WHERE id = ?",
-                      (o["dnc"], o["label"], target))
+            o = c.execute("SELECT label, dnc, reply FROM persons WHERE id = ?", (other,)).fetchone()
+            c.execute("UPDATE persons SET dnc = MAX(dnc, ?), label = COALESCE(label, ?), "
+                      "reply = NULLIF(MAX(COALESCE(reply, ''), COALESCE(?, '')), '') WHERE id = ?",   # signed_up sorts after replied
+                      (o["dnc"], o["label"], o["reply"], target))
             c.execute("UPDATE persons SET merged_into = ?, label = NULL WHERE id = ?", (target, other))
             self._event(c, now, actor, "merge", target, absorbed=other)
         if c.execute("SELECT dnc FROM persons WHERE id = ?", (target,)).fetchone()["dnc"]:
@@ -419,6 +424,27 @@ class Registry(Store):
             self._event(c, now, owner, "release", pid)
             return {"outcome": "released", "person": self._view(c, pid, now)}
 
+    def reply(self, actor: str, reply: str, person_id: int | None = None, raw: dict | None = None) -> dict:
+        """What came of a message: none, replied or signed_up. Anyone on the team may record it, whoever sent it."""
+        actor = clean_owner(actor)
+        if reply not in REPLIES:
+            raise Invalid(f"reply must be one of {', '.join(REPLIES)}")
+        with self._tx() as c:
+            now = self.clock()
+            if person_id is not None:
+                pid = self._resolve(c, int(person_id))
+            else:
+                strong, _weak = self._matches(c, self._aliases(raw)[0])
+                pid = next(iter(strong)) if len(strong) == 1 else None
+            if pid is None:
+                return {"outcome": "not_found", "person": None}
+            v = self._view(c, pid, now)
+            if v["state"] != "sent":
+                return {"outcome": "do_not_contact" if v["state"] == "do_not_contact" else "not_contacted", "person": v}
+            c.execute("UPDATE persons SET reply = ? WHERE id = ?", (None if reply == "none" else reply, pid))
+            self._event(c, now, actor, "reply", pid, reply=reply)
+            return {"outcome": "recorded", "person": self._view(c, pid, now)}
+
     def suppress(self, actor: str, person_id: int | None = None, raw: dict | None = None) -> dict:
         """They said stop. Nobody can claim them again; the label goes, only fingerprints stay."""
         actor = clean_owner(actor)
@@ -438,7 +464,7 @@ class Registry(Store):
                 else:
                     pid = c.execute("INSERT INTO persons(created_at) VALUES (?)", (now,)).lastrowid
                 self._attach(c, pid, [(a, fp) for a, fp in fps if a.strong] or fps, now)
-            c.execute("UPDATE persons SET dnc = 1, label = NULL WHERE id = ?", (pid,))
+            c.execute("UPDATE persons SET dnc = 1, label = NULL, reply = NULL WHERE id = ?", (pid,))
             c.execute("UPDATE aliases SET hint = NULL WHERE person_id = ?", (pid,))
             c.execute("DELETE FROM holds WHERE person_id = ? AND state = 'claimed'", (pid,))
             self._event(c, now, actor, "suppress", pid)
@@ -451,9 +477,9 @@ class Registry(Store):
         rolled back unless `apply` is set, so the preview is exactly what applying would do.
 
         Each row: {"identifiers": {...}, "owner": str, "channel": str, "sent_at": ISO string or None,
-                   "label": str or None}. Per-row outcome:
+                   "label": str or None, "reply": none, replied, signed_up or empty}. Per-row outcome:
           imported         a new sent record
-          updated          the same operator's record gained an identifier, or a claim became sent
+          updated          the same operator's record gained an identifier or a reply, or a claim became sent
           unchanged        already there (importing the same file twice changes nothing)
           conflict         somebody else already holds or contacted this person; left as it is
           review           the identity is ambiguous (see `reason`); nothing written. A person decides and
@@ -492,6 +518,9 @@ class Registry(Store):
             if channel not in CHANNELS:
                 raise Invalid(f"channel must be one of {', '.join(CHANNELS)}")
             fps, _ignored = self._aliases(row.get("identifiers") or {})
+            reply = str(row.get("reply") or "").strip().lower().replace(" ", "_")
+            if reply and reply not in REPLIES:
+                raise Invalid(f"reply must be empty or one of {', '.join(REPLIES)}")
             at = now
             if row.get("sent_at"):
                 d = datetime.fromisoformat(str(row["sent_at"]).strip())
@@ -547,6 +576,10 @@ class Registry(Store):
         before = c.execute("SELECT COUNT(*) n FROM aliases WHERE person_id = ?", (pid,)).fetchone()["n"]
         self._attach(c, pid, fps, now)
         grew = c.execute("SELECT COUNT(*) n FROM aliases WHERE person_id = ?", (pid,)).fetchone()["n"] > before
+        if reply:
+            stored = None if reply == "none" else reply
+            grew = grew or stored != v["reply"]
+            c.execute("UPDATE persons SET reply = ? WHERE id = ?", (stored, pid))
         if v["state"] == "sent":
             return {"outcome": "updated" if grew else "unchanged", "person_id": pid}
         outcome = "updated" if v["state"] == "claimed" else "imported"
@@ -562,7 +595,8 @@ class Registry(Store):
     # ---- reading
 
     def people(self, state: str | None = None, owner: str | None = None, q: str | None = None,
-               limit: int = 200) -> list[dict]:
+               limit: int = 200, reply: str | None = None) -> list[dict]:
+        """`reply` narrows to people already contacted: none, replied or signed_up."""
         q = (q or "").strip()
         with self._tx(write=False) as c:
             now = self.clock()
@@ -589,6 +623,8 @@ class Registry(Store):
                     continue
                 if owner and v["owner"] != owner:
                     continue
+                if reply and (v["state"] != "sent" or (v["reply"] or "none") != reply):
+                    continue
                 out.append(v)
                 if len(out) >= max(1, min(int(limit), 1000)):
                     break
@@ -600,20 +636,22 @@ class Registry(Store):
             states = {"claimed": 0, "sent": 0, "do_not_contact": 0, "free": 0}
             owners: dict[str, dict] = {}
             channels: dict[str, int] = {}
+            replies = dict.fromkeys(REPLIES, 0)
             states["do_not_contact"] = c.execute(
                 "SELECT COUNT(*) n FROM persons WHERE dnc = 1 AND merged_into IS NULL").fetchone()["n"]
             total = c.execute("SELECT COUNT(*) n FROM persons WHERE merged_into IS NULL").fetchone()["n"]
-            for h in c.execute("SELECT h.* FROM holds h JOIN persons p ON p.id = h.person_id WHERE p.dnc = 0"):
+            for h in c.execute("SELECT h.*, p.reply FROM holds h JOIN persons p ON p.id = h.person_id WHERE p.dnc = 0"):
                 st = "sent" if h["state"] == "sent" else ("claimed" if h["expires_at"] > now else None)
                 if not st:
                     continue
                 states[st] += 1
                 owners.setdefault(h["owner"], {"claimed": 0, "sent": 0})[st] += 1
                 if st == "sent":
+                    replies[h["reply"] or "none"] += 1
                     channels[h["channel"]] = channels.get(h["channel"], 0) + 1
             states["free"] = total - states["claimed"] - states["sent"] - states["do_not_contact"]
             double = c.execute("SELECT COUNT(*) n FROM events WHERE action = 'double_hold'").fetchone()["n"]
-            return {"people": total, "states": states, "owners": owners, "sent_by_channel": channels,
+            return {"people": total, "states": states, "owners": owners, "sent_by_channel": channels, "replies": replies,
                     "double_holds": double}
 
     def events(self, limit: int = 50) -> list[dict]:

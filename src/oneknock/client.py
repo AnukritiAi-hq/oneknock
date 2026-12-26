@@ -85,6 +85,9 @@ class Client:
     def release(self, person_id: int | None = None, identifiers: dict | None = None) -> dict:
         return self._call("POST", "/api/release", {"person_id": person_id, "identifiers": identifiers})
 
+    def reply(self, reply: str, person_id: int | None = None, identifiers: dict | None = None) -> dict:
+        return self._call("POST", "/api/reply", {"reply": reply, "person_id": person_id, "identifiers": identifiers})
+
     def suppress(self, person_id: int | None = None, identifiers: dict | None = None) -> dict:
         return self._call("POST", "/api/suppress", {"person_id": person_id, "identifiers": identifiers})
 
