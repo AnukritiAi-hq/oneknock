@@ -92,8 +92,12 @@ class Client:
         return self._call("POST", "/api/suppress", {"person_id": person_id, "identifiers": identifiers})
 
     def people(self, **filters) -> list[dict]:
+        return self.page(**filters)["people"]
+
+    def page(self, **filters) -> dict:
+        """One page of the list (`limit`, `offset`) and `total`, how many there are in all."""
         qs = urlencode({k: v for k, v in filters.items() if v})
-        return self._call("GET", "/api/people" + ("?" + qs if qs else ""))["people"]
+        return self._call("GET", "/api/people" + ("?" + qs if qs else ""))
 
     def stats(self) -> dict:
         return self._call("GET", "/api/stats")

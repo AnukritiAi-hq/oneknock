@@ -214,6 +214,8 @@ def main(argv: list[str] | None = None) -> int:
     ls.add_argument("--owner")
     ls.add_argument("--mine", action="store_true")
     ls.add_argument("--q")
+    ls.add_argument("--limit", type=int, default=200)
+    ls.add_argument("--offset", type=int, default=0, help="skip this many, to read on")
     sub.add_parser("stats", help="totals")
     im = sub.add_parser("import", help="bring past outreach in from a CSV (preview first)")
     im.add_argument("file")
@@ -251,8 +253,11 @@ def main(argv: list[str] | None = None) -> int:
             return _show((client.release if a.cmd == "release" else client.suppress)(a.person_id, ids), a.json)
         if a.cmd == "list":
             owner = client.me()["operator"] if a.mine else a.owner
-            people = client.people(state=a.state, owner=owner, q=a.q, reply=a.reply)
+            page = client.page(state=a.state, owner=owner, q=a.q, reply=a.reply, limit=a.limit, offset=a.offset)
+            people, total = page["people"], page.get("total", 0)
             print(json.dumps(people, indent=2) if a.json else "\n".join(_line(v) for v in people) or "(nobody)")
+            if total > a.offset + len(people) and people:
+                print(f"{total} in all; read on with --offset {a.offset + len(people)}", file=sys.stderr)
             return 0
         if a.cmd == "stats":
             st = client.stats()

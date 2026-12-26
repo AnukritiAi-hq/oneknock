@@ -86,8 +86,8 @@ class Direct:
     def suppress(self, person_id=None, ids=None):
         return self.reg.suppress(self.operator, person_id, ids)
 
-    def people(self, **filters):
-        return self.reg.people(**filters)
+    def page(self, **filters):
+        return self.reg.page(**{k: v for k, v in filters.items() if v})
 
 
 Http = Refused
@@ -273,8 +273,8 @@ class Handler(BaseHTTPRequestHandler):
         if u.path == "/api/me":
             return self._json(200, {"operator": me})
         if u.path == "/api/people":
-            return self._json(200, {"people": reg.people(q.get("state") or None, q.get("owner") or None,
-                                                         q.get("q") or None, int(q.get("limit") or 200), q.get("reply") or None)})
+            return self._json(200, reg.page(q.get("state"), q.get("owner"), q.get("q"), q.get("limit") or 200,
+                                            q.get("reply"), q.get("offset") or 0))
         if u.path == "/api/stats":
             return self._json(200, reg.stats())
         if u.path == "/api/events":

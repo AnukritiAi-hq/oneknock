@@ -596,11 +596,20 @@ class Registry(Store):
 
     def people(self, state: str | None = None, owner: str | None = None, q: str | None = None,
                limit: int = 200, reply: str | None = None) -> list[dict]:
-        """`reply` narrows to people already contacted: none, replied or signed_up."""
+        return self.page(state, owner, q, limit, reply)["people"]
+
+    def page(self, state: str | None = None, owner: str | None = None, q: str | None = None, limit: int = 200,
+             reply: str | None = None, offset: int = 0) -> dict:
+        """One page of the list, latest first, and `total`: how many the filters let through.
+        `reply` narrows to people already contacted: none, replied or signed_up."""
+        try:
+            limit, offset = max(1, min(int(limit), 1000)), max(0, int(offset))
+        except (TypeError, ValueError):
+            raise Invalid("limit and offset must be a number") from None
         q = (q or "").strip()
         with self._tx(write=False) as c:
             now = self.clock()
-            ids: list[int] | None = None
+            found: set[int] | None = None
             if q:
                 found = {r["id"] for r in c.execute(
                     "SELECT id FROM persons WHERE merged_into IS NULL AND label LIKE ? ESCAPE '\\'",
@@ -611,24 +620,17 @@ class Registry(Store):
                 for a in aliases:
                     found |= {r["person_id"] for r in c.execute(
                         "SELECT person_id FROM aliases WHERE fp = ?", (fingerprint(a, self.pepper),))}
-                ids = sorted(found, reverse=True)
-            else:
-                ids = [r["id"] for r in c.execute(
-                    "SELECT p.id FROM persons p LEFT JOIN holds h ON h.person_id = p.id WHERE p.merged_into IS NULL "
-                    "ORDER BY COALESCE(h.sent_at, h.claimed_at, p.created_at) DESC, p.id DESC")]
-            out = []
-            for pid in ids:
-                v = self._view(c, pid, now)
-                if state and v["state"] != state:
-                    continue
-                if owner and v["owner"] != owner:
-                    continue
-                if reply and (v["state"] != "sent" or (v["reply"] or "none") != reply):
-                    continue
-                out.append(v)
-                if len(out) >= max(1, min(int(limit), 1000)):
-                    break
-            return out
+            # the states are the ones _view gives
+            ids = [r["id"] for r in c.execute(
+                "SELECT id FROM (SELECT p.id, p.reply, h.owner, COALESCE(h.sent_at, h.claimed_at, p.created_at) AS at, "
+                "CASE WHEN p.dnc THEN 'do_not_contact' WHEN h.person_id IS NULL THEN 'free' WHEN h.state = 'sent' THEN 'sent' "
+                "WHEN h.expires_at > :now THEN 'claimed' ELSE 'expired' END AS state "
+                "FROM persons p LEFT JOIN holds h ON h.person_id = p.id WHERE p.merged_into IS NULL) "
+                "WHERE (:state IS NULL OR state = :state) AND (:owner IS NULL OR owner = :owner) "
+                "AND (:reply IS NULL OR (state = 'sent' AND COALESCE(reply, 'none') = :reply)) ORDER BY at DESC, id DESC",
+                {"now": now, "state": state or None, "owner": owner or None, "reply": reply or None})
+                if found is None or r["id"] in found]
+            return {"people": [self._view(c, pid, now) for pid in ids[offset:offset + limit]], "total": len(ids)}
 
     def stats(self) -> dict:
         with self._tx(write=False) as c:

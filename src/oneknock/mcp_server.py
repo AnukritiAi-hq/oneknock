@@ -74,7 +74,10 @@ TOOLS = [
          "reply": {"type": "string", "enum": list(REPLIES), "description": "Only people already contacted, by what "
                                                                             "came of it; none means no reply yet"},
          "mine": {"type": "boolean"}, "q": {"type": "string", "description": "Search labels, or an exact address, "
-                                                                             "profile link or @handle"}}}},
+                                                                             "profile link or @handle"},
+         "limit": {"type": "integer", "minimum": 1, "maximum": 1000, "description": "How many to return, 200 if left out"},
+         "offset": {"type": "integer", "minimum": 0, "description": "How many to skip, to read on when total is "
+                                                                    "larger than what you got"}}}},
 ]
 
 
@@ -106,7 +109,8 @@ def call_tool(client: Client, name: str, args: dict) -> dict:
         return client.suppress(args.get("person_id"), some)
     if name == "oneknock_list":
         owner = client.me()["operator"] if args.get("mine") else None
-        return {"people": client.people(state=args.get("state"), owner=owner, q=args.get("q"), reply=args.get("reply"))}
+        return client.page(state=args.get("state"), owner=owner, q=args.get("q"), reply=args.get("reply"),
+                           limit=args.get("limit"), offset=args.get("offset"))
     raise KeyError(name)
 
 

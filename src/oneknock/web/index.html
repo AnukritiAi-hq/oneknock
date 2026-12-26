@@ -56,6 +56,8 @@
     <section class="tiles" aria-label="Totals">
       <div class="tile"><b id="n-claimed">–</b><span>claimed, not yet contacted</span></div>
       <div class="tile"><b id="n-sent">–</b><span>contacted</span></div>
+      <div class="tile"><b id="n-replied">–</b><span>replied, not signed up</span></div>
+      <div class="tile"><b id="n-signed">–</b><span>signed up</span></div>
       <div class="tile"><b id="n-dnc">–</b><span>do not contact</span></div>
       <div class="tile wide"><div id="owners" class="owners">–</div><span>by operator</span></div>
     </section>
@@ -96,14 +98,14 @@
           <input id="q" type="search" placeholder="Search a label, or an exact address, profile or @handle" aria-label="Search">
         </div>
         <div id="tabs" class="tabs" role="tablist">
-          <button role="tab" data-f="all" aria-selected="true">Everyone</button>
+          <button role="tab" data-f="all" aria-selected="true">Everyone <i></i></button>
           <button role="tab" data-f="mine" aria-selected="false">Mine</button>
-          <button role="tab" data-f="claimed" aria-selected="false">Claimed</button>
-          <button role="tab" data-f="sent" aria-selected="false">Contacted</button>
-          <button role="tab" data-f="none" aria-selected="false">No reply</button>
-          <button role="tab" data-f="replied" aria-selected="false">Replied</button>
-          <button role="tab" data-f="signed_up" aria-selected="false">Signed up</button>
-          <button role="tab" data-f="do_not_contact" aria-selected="false">Do not contact</button>
+          <button role="tab" data-f="claimed" aria-selected="false">Claimed <i></i></button>
+          <button role="tab" data-f="sent" aria-selected="false">Contacted <i></i></button>
+          <button role="tab" data-f="none" aria-selected="false">No reply <i></i></button>
+          <button role="tab" data-f="replied" aria-selected="false">Replied <i></i></button>
+          <button role="tab" data-f="signed_up" aria-selected="false">Signed up <i></i></button>
+          <button role="tab" data-f="do_not_contact" aria-selected="false">Do not contact <i></i></button>
         </div>
         <div class="tablewrap">
           <table>
@@ -112,6 +114,11 @@
           </table>
           <p id="empty" class="empty" hidden>Nobody here yet.</p>
         </div>
+        <nav id="pager" class="pager" aria-label="Pages" hidden>
+          <button id="prev" class="ghost" type="button">Previous</button>
+          <span id="range" role="status"></span>
+          <button id="next" class="ghost" type="button">Next</button>
+        </nav>
         <p class="foot">The registry keeps fingerprints of addresses and handles, not the addresses themselves. What you see here are labels and masked hints.</p>
       </section>
     </div>
