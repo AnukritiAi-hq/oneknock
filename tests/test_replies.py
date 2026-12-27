@@ -80,3 +80,44 @@ def test_an_agent_records_and_lists_answers_and_the_csv_column_is_read(reg, tmp_
     f = tmp_path / "h.csv"
     f.write_text("email,channel,reply\nb@example.org,email,signed_up\n")
     assert read_csv(str(f))[0][0]["reply"] == "signed_up"
+
+
+def _import(reg, reply, apply=True):
+    return reg.import_rows("alice", [{"identifiers": {"email": "a@example.org"}, "owner": "alice", "channel": "email",
+                                      "reply": reply}], apply=apply)
+
+
+def _reply_of(reg):
+    return [p["reply"] for p in reg.people()]
+
+
+def test_taking_an_import_back_puts_the_reply_back(tmp_path):
+    reg = Registry(tmp_path / "r.db", pepper="p")
+    reg.sent("alice", reg.claim("alice", {"email": "a@example.org"}, "email")["person"]["person_id"])
+    reg.reply("bob", "replied", 1)
+    out = _import(reg, "signed_up")
+    assert out["summary"] == {"updated": 1} and _reply_of(reg) == ["signed_up"]
+    assert reg.undo_import("alice", out["import_id"]) == {"outcome": "undone", "undone": 1, "left": 0}
+    assert _reply_of(reg) == ["replied"]
+
+
+def test_an_import_is_left_alone_where_a_reply_was_recorded_since(tmp_path):
+    reg = Registry(tmp_path / "r.db", pepper="p")
+    out = _import(reg, "")
+    reg.reply("bob", "replied", 1)
+    assert reg.undo_import("alice", out["import_id"]) == {"outcome": "undone", "undone": 0, "left": 1}
+    assert _reply_of(reg) == ["replied"]
+
+
+def test_taking_a_message_back_takes_its_reply_too(tmp_path):
+    reg = Registry(tmp_path / "r.db", pepper="p")
+    pid = reg.claim("alice", {"email": "a@example.org"}, "email")["person"]["person_id"]
+    reg.sent("alice", pid)
+    reg.reply("alice", "replied", pid)
+    assert reg.unsend("alice", pid)["person"]["reply"] is None
+
+
+def test_an_import_does_not_touch_the_reply_to_somebody_elses_message(tmp_path):
+    reg = Registry(tmp_path / "r.db", pepper="p")
+    reg.sent("bob", reg.claim("bob", {"email": "a@example.org"}, "email")["person"]["person_id"])
+    assert _import(reg, "signed_up")["summary"] == {"conflict": 1} and _reply_of(reg) == [None]
